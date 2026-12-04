@@ -292,7 +292,7 @@ function debtInfo(d){
     const due=new Date(y,m-1,Math.min(d.dia,daysIn(y,m)));
     dias=Math.round((due-t)/864e5);
   }
-  let tasa=null; if(d.tasa){tasa=d.tasa>c.usura?"Supera la usura":d.tasa>=c.usura*c.alerta/100?"Tasa alta":"Normal"}
+  let tasa=null; if(d.tasa){const tu=topeUsura(d);tasa=d.tasa>tu?"Supera la usura":d.tasa>=tu*c.alerta/100?"Tasa alta":"Normal"}
   return {pagado,saldo,avance,estado,faltan,fin,dias,pagoMes,tasa,intereses,interesMes,soloInteres};
 }
 function fijoInfo(f,mk){
@@ -305,6 +305,7 @@ function fijoInfo(f,mk){
 }
 function inicioApp(){const ms=byTipo("gasto").filter(g=>g.fijoId).map(g=>g.periodo||(g.fecha||"").slice(0,7)).concat(byTipo("fijo").map(f=>f.desde).filter(Boolean)).filter(Boolean).sort();return ms[0]||ym(new Date())}
 function atrasadas(){const prev=shiftMonth(month,-1);if(prev<inicioApp())return [];return byTipo("fijo").filter(f=>(!f.desde||f.desde<=prev)&&!fijoInfo(f,prev).listo).map(f=>({f,mes:prev}))}
+function topeUsura(d){const c=cfg();return /bajo monto|addi|nequi/i.test((d.nombre||"")+" "+(d.acreedor||"")+" "+(d.categoria||""))?71.82:c.usura}
 function tasaMes(ea){return ea?Math.pow(1+ea/100,1/12)-1:0}
 function estadoCls(e){return {"Pagada":"good","Casi termina":"good","En camino":"warn","Lejos":"bad"}[e]||"neutral"}
 function tasaCls(t){return t==="Supera la usura"?"bad":t==="Tasa alta"?"high":"good"}
@@ -400,7 +401,7 @@ function debtCard(d){
      <div class="grid2"><div class="kv"><span class="lbl">Cuota mensual</span><b>${$$(d.cuota)}</b></div><div class="kv"><span class="lbl">Día de pago</span><b>${d.dia||"—"}</b></div><div class="kv"><span class="lbl">Cuotas que faltan</span><b>${i.soloInteres?"Nunca":(i.faltan??"—")}</b></div><div class="kv"><span class="lbl">Terminas aprox.</span><b style="text-transform:capitalize">${i.fin?esc(monthName(i.fin)):"—"}</b></div></div>
      ${d.tasa&&i.saldo?`<div class="grid2"><div class="kv"><span class="lbl">Intereses de este mes</span><b>${$$(i.interesMes)}</b></div><div class="kv"><span class="lbl">Intereses ya pagados</span><b>${$$(i.intereses)}</b></div></div>`:""}
      ${i.soloInteres?`<div class="banner bad">La cuota solo alcanza para los intereses (${$$(i.interesMes)} al mes). Así la deuda no baja nunca: hay que pagar más.</div>`:""}
-     ${i.tasa==="Supera la usura"?`<div class="banner bad">Esta tasa pasa el tope legal de usura (${String(c.usura).replace(".",",")}% E.A.). Si es un banco, puedes reclamar ante la Superfinanciera. Si es un préstamo informal, es la primera que conviene salir.</div>`:""}
+     ${i.tasa==="Supera la usura"?`<div class="banner bad">Esta tasa pasa el tope legal de usura (${String(topeUsura(d)).replace(".",",")}% E.A.). Si es un banco, puedes reclamar ante la Superfinanciera. Si es un préstamo informal, es la primera que conviene salir.</div>`:""}
      <div class="btns">${i.saldo>0?`<button class="btn pri" data-act="pagar" data-id="${d.id}">Registrar pago</button>`:""}<button class="btn" data-act="editar-deuda" data-id="${d.id}">Editar</button><button class="btn danger" data-act="borrar-deuda" data-id="${d.id}">Eliminar</button></div>
      <h3>Pagos (${ps.length})</h3>
      ${ps.length?`<div class="tw"><table><thead><tr><th>Fecha</th><th>Medio</th><th class="r">Valor</th><th class="r">Abono a capital</th><th></th></tr></thead><tbody>${ps.map(p=>`<tr><td>${esc(fmtDate(p.fecha))}</td><td>${esc(p.medio||"")}${p.nota?`<div class="sub">${esc(p.nota)}</div>`:""}</td><td class="r">${$$(p.valor)}</td><td class="r">${$$(Math.max((p.valor||0)-(p.interes||0),0))}</td><td class="r"><button class="btn sm danger" data-act="borrar-pago" data-id="${p.id}" aria-label="Borrar pago">✕</button></td></tr>`).join("")}</tbody></table></div>`:`<p class="note">Aún no hay pagos registrados.</p>`}
@@ -482,7 +483,8 @@ function render(){
 
 // ---------- plan para salir de deudas (método avalancha) ----------
 function esInformal(d){return /informal|gota/i.test(d.categoria||"")}
-function simularPlan(presupuesto){
+function ordenExtra(ds,orden){orden=orden||cfg().orden||[];const pos=id=>{const k=orden.indexOf(id);return k<0?1e9:k};return [...ds].sort((a,b)=>pos(a.d.id)-pos(b.d.id)||b.r-a.r)}
+function simularPlan(presupuesto,orden){
   const ds=byTipo("deuda").filter(d=>!d.nomina).map(d=>{const i=debtInfo(d);return {d,saldo:i.saldo,r:tasaMes(d.tasa),informal:esInformal(d)}}).filter(x=>x.saldo>0);
   const meses=[]; let interesTotal=0, mk=ym(new Date()); const fin={};
   for(let m=0;m<60&&ds.some(x=>x.saldo>0.5);m++){
@@ -490,7 +492,7 @@ function simularPlan(presupuesto){
     ds.forEach(x=>{if(x.saldo<=0.5)return; const int=x.saldo*x.r; interesTotal+=int; x.saldo+=int; x._int=int});
     ds.forEach(x=>{if(x.saldo<=0.5)return; let mn=x.informal||!x.d.cuota?x._int:Math.max(x.d.cuota,x._int); mn=Math.min(mn,x.saldo); pagos[x.d.id]=mn; x.saldo-=mn; disp-=mn; minimos+=mn});
     if(disp<0){return {ok:false,minimos,meses,ds}}
-    [...ds].sort((a,b)=>b.r-a.r).forEach(x=>{if(disp<=0||x.saldo<=0.5)return; const p=Math.min(disp,x.saldo); pagos[x.d.id]=(pagos[x.d.id]||0)+p; x.saldo-=p; disp-=p});
+    ordenExtra(ds,orden).forEach(x=>{if(disp<=0||x.saldo<=0.5)return; const p=Math.min(disp,x.saldo); pagos[x.d.id]=(pagos[x.d.id]||0)+p; x.saldo-=p; disp-=p});
     const salen=ds.filter(x=>x.saldo<=0.5&&!fin[x.d.id]).map(x=>{fin[x.d.id]=mk;return x.d});
     meses.push({mk,pagos,salen,sobra:disp,int:ds.reduce((s,x)=>s+(x._int||0),0)});
     ds.forEach(x=>x._int=0); mk=shiftMonth(mk,1);
@@ -506,7 +508,7 @@ function vPlan(){
   const todas=byTipo("deuda").map(d=>({d,i:debtInfo(d)})).filter(x=>x.i.saldo>0);
   const propias=todas.filter(x=>!x.d.nomina), nomina=todas.filter(x=>x.d.nomina);
   const saldoP=propias.reduce((s,x)=>s+x.i.saldo,0), intMes=propias.reduce((s,x)=>s+x.i.interesMes,0);
-  const caras=propias.filter(x=>x.d.tasa>(/bajo monto/i.test(x.d.nombre+" "+(x.d.categoria||""))?71.82:c.usura)).sort((a,b)=>b.d.tasa-a.d.tasa);
+  const caras=propias.filter(x=>x.d.tasa>topeUsura(x.d)).sort((a,b)=>b.d.tasa-a.d.tasa);
   const prev=shiftMonth(ym(new Date()),-1);
   const gustosPrev=byTipo("gasto").filter(g=>(g.fecha||"").slice(0,7)===prev&&["hormiga","salidas"].includes(g.cat)).reduce((s,g)=>s+(g.valor||0),0);
   const sim=simularPlan(pres), simMas=simularPlan(pres+500000);
@@ -532,6 +534,12 @@ function vPlan(){
   </div></section>
   <section><h2>Plata para deudas</h2><form class="card" id="f-plan" style="display:grid;gap:8px"><label>Cuánto van a pagar a deudas al mes (sin las de nómina)<input id="pl-pres" inputmode="numeric" value="${pres}"></label><div class="btns"><button class="btn pri" type="submit">Recalcular el plan</button>${sobra&&pres!==Math.floor(sobra/10000)*10000?`<button class="btn" type="button" data-act="plan-sobra">Usar lo que sobra (${$$(Math.floor(sobra/10000)*10000)})</button>`:""}</div>${pres>sobra?`<div class="banner bad">Están poniendo ${$$(pres-sobra)} más de lo que sobra. Ese mes no alcanzaría para la casa.</div>`:sobra-pres>1?`<p class="note">Les quedan ${$$(sobra-pres)} de colchón además de lo apartado.</p>`:""}</form></section>`;
   if(!sim.ok){return h+`<div class="banner bad">Con ${$$(pres)} no alcanza ni para los mínimos (${$$(sim.minimos)} entre intereses y cuotas). Hay que subir la plata para deudas o negociar con los prestamistas.</div>`}
+  // orden de pago
+  const recom=[...propias].sort((a,b)=>tasaMes(b.d.tasa)-tasaMes(a.d.tasa)).map(x=>x.d.id);
+  const ordenAct=ordenExtra(propias.map(x=>({d:x.d,r:tasaMes(x.d.tasa)})),c.orden).map(x=>x.d.id);
+  const personal=ordenAct.join()!==recom.join();
+  const simRec=personal?simularPlan(pres,recom):null;
+  h+=`<section><div class="sec-h"><h2>Orden para la plata extra</h2>${personal?`<button class="btn sm" data-act="orden-recom">Volver al recomendado</button>`:`<span class="pill good">Recomendado</span>`}</div><div class="card list">${ordenAct.map((id,k)=>{const d=items.get(id);return `<div class="row"><div><div class="name">${k+1}. ${esc(d.nombre)}</div><div class="sub">${String(Math.round(tasaMes(d.tasa)*1000)/10).replace(".",",")} % mensual · debes ${$$(debtInfo(d).saldo)}</div></div><div style="display:flex;gap:6px"><button class="btn sm" data-act="orden-sube" data-id="${id}" aria-label="Subir" ${k===0?"disabled":""}>↑</button><button class="btn sm" data-act="orden-baja" data-id="${id}" aria-label="Bajar" ${k===ordenAct.length-1?"disabled":""}>↓</button></div></div>`}).join("")}<p class="note">Todas reciben su mínimo cada mes; la plata que sobra va a la primera de esta lista hasta acabarla, luego a la segunda. ${personal&&simRec&&simRec.ok&&sim.ok?`Con tu orden pagan <b>${$$(Math.max(sim.interesTotal-simRec.interesTotal,0))}</b> más en intereses que con el orden recomendado (de la tasa más alta a la más baja).`:"El orden recomendado va de la tasa más alta a la más baja: es el que menos intereses cuesta."}</p></div></section>`;
   // resultado
   const sInf=salirInf(sim), u=ultimo(sim), sInf2=salirInf(simMas), u2=ultimo(simMas);
   h+=`<section><h2>Resultado</h2><div class="hero" style="gap:10px">
@@ -543,7 +551,7 @@ function vPlan(){
   const m0=sim.meses[0];
   const nombre=id=>{const d=items.get(id);return d?d.nombre:""};
   const fila=(id,val,m)=>{const d=items.get(id);const sale=m.salen.some(x=>x.id===id);const r=tasaMes(d.tasa);return `<div class="row"><div><div class="name">${esc(d.nombre)}</div><div class="sub">${sale?"Se termina de pagar":esInformal(d)&&!sale&&Math.abs(val-(debtInfo(d).saldo*r))<2?"Solo intereses por ahora":"Cuota o abono"}</div></div><div style="display:flex;gap:6px;align-items:center"><span class="amt">${$$(val)}</span>${sale?`<span class="pill good">✔ Sale</span>`:""}</div></div>`};
-  h+=`<section><h2>Qué pagar en ${esc(mName(m0.mk))}</h2><div class="card list">${Object.entries(m0.pagos).sort((a,b)=>tasaMes(items.get(b[0]).tasa)-tasaMes(items.get(a[0]).tasa)).map(([id,v])=>fila(id,v,m0)).join("")}<div class="row"><span class="name">Total</span><span class="amt">${$$(Object.values(m0.pagos).reduce((a,b)=>a+b,0))}</span></div><p class="note">Pagan en este orden. Si un mes llega menos plata, cumplan primero los de "Solo intereses" y cuotas, y abonen lo que alcance a la primera de la lista.</p></div></section>`;
+  h+=`<section><h2>Qué pagar en ${esc(mName(m0.mk))}</h2><div class="card list">${Object.entries(m0.pagos).sort((a,b)=>ordenAct.indexOf(a[0])-ordenAct.indexOf(b[0])).map(([id,v])=>fila(id,v,m0)).join("")}<div class="row"><span class="name">Total</span><span class="amt">${$$(Object.values(m0.pagos).reduce((a,b)=>a+b,0))}</span></div><p class="note">Pagan en este orden. Si un mes llega menos plata, cumplan primero los de "Solo intereses" y cuotas, y abonen lo que alcance a la primera de la lista.</p></div></section>`;
   // calendario
   h+=`<section><h2>Mes a mes</h2><div class="list">${sim.meses.map((m,k)=>`<div class="card" style="display:grid;gap:6px"><div class="row"><h3 style="text-transform:capitalize">${esc(mName(m.mk))}</h3>${m.salen.length?`<span class="pill good">Sale${m.salen.length>1?"n":""} ${m.salen.length}</span>`:`<span class="pill neutral">${$$(Object.values(m.pagos).reduce((a,b)=>a+b,0))}</span>`}</div>${m.salen.length?`<div class="sub">Terminan: <b>${m.salen.map(d=>esc(d.nombre)).join(", ")}</b></div>`:""}<div class="sub">${Object.entries(m.pagos).sort((a,b)=>b[1]-a[1]).map(([id,v])=>esc(nombre(id))+" "+$$(v)).join(" · ")}</div>${m.sobra>1?`<div class="sub">Sobran ${$$(m.sobra)}: guárdenlos como fondo de emergencia.</div>`:""}</div>`).join("")}</div></section>`;
   h+=`<section><h2>Reglas para que funcione</h2><div class="card list"><div class="sub">1. No sacar préstamos nuevos ni avances de tarjeta mientras dure el plan.</div><div class="sub">2. No usar las tarjetas: cada pago debe bajar la deuda.</div><div class="sub">3. Cuando se acaba una deuda, su cuota pasa a la siguiente. No se gasta.</div><div class="sub">4. Todo ingreso extra va a la primera deuda de la lista.</div><div class="sub">5. Anotar cada pago en la app: el plan se recalcula solo.</div><p class="note">El plan supone que los prestamistas aceptan pagos adelantados y usa las tasas que anotaste. Es una guía para decidir, no asesoría financiera.</p></div></section>`;
@@ -712,6 +720,8 @@ document.addEventListener("click",e=>{
     case"borrar-gasto":confirmBox("¿Eliminar este gasto?",()=>{del(id);toast("Gasto eliminado")});break;
     case"borrar-tarjeta":confirmBox("¿Eliminar esta tarjeta?",()=>{del(id);toast("Tarjeta eliminada")});break;
     case"cargar-ejemplo":loadExample();break;
+    case"orden-sube":case"orden-baja":{const c=cfg();const ids=ordenExtra(byTipo("deuda").filter(d=>!d.nomina&&debtInfo(d).saldo>0).map(d=>({d,r:tasaMes(d.tasa)})),c.orden).map(x=>x.d.id);const k=ids.indexOf(id),j=t.dataset.act==="orden-sube"?k-1:k+1;if(k<0||j<0||j>=ids.length)break;[ids[k],ids[j]]=[ids[j],ids[k]];put("config",{...c,tipo:"config",orden:ids});break}
+    case"orden-recom":{const c=cfg();const {orden,...rest}=c;put("config",{...rest,tipo:"config",orden:[]});toast("Orden recomendado");break}
     case"plan-sobra":{const c=cfg();const P=c.ppto||{};const ap=["fijos","variables","salidas","hormiga","imprevistos","ahorro"].reduce((s,k)=>s+(Number(P[k])||0),0);put("config",{...c,tipo:"config",planDeudas:Math.floor(Math.max((c.ingreso||0)-ap,0)/10000)*10000});toast("Plan recalculado con lo que sobra");break}
     case"ir-login":authMsg="";screen="login";render();break;
     case"ir-registro":authMsg="";screen="registro";render();break;
